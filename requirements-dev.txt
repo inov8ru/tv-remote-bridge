@@ -2,3 +2,4 @@ pyatv>=0.16.0
 srptools<2  # pyatv 0.18 cannot start a pairing session with srptools 2.0
 pytest>=8
 Pillow>=10  # only for tools/make_icon.py
+pytest-homeassistant-custom-component; python_version >= "3.14"  # tests/test_config_flow.py; skipped without it
