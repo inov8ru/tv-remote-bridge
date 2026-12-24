@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import Callable
 
-from pyatv.protocols.companion import HidCommand
+from pyatv.protocols.companion import HidCommand, SystemStatus
 from pyatv.protocols.companion.connection import FrameType
 from pyatv.protocols.companion.server_auth import (
     CompanionServerAuth,
@@ -36,7 +36,8 @@ class CompanionProtocol(CompanionServerAuth, asyncio.Protocol):
     """One client connection to the fake Apple TV."""
 
     MEDIA_FLAGS = 0x0100  # volume capability
-    AWAKE = 3
+    AWAKE = SystemStatus.Awake.value
+    ASLEEP = SystemStatus.Asleep.value
     SWIPE_STEP = 140  # pad units (0-1000) of travel per arrow press
     TAP_MAX_MOVE = 40  # below this total travel a short touch is a tap
     TAP_MAX_SECS = 0.5
@@ -58,6 +59,7 @@ class CompanionProtocol(CompanionServerAuth, asyncio.Protocol):
         self.peer = "?"
         self.seen: list[str] = []
         self.session_started = False
+        self.alive = False  # True from connection_made until connection_lost
         self.model: str | None = None  # the phone's device model, from its system info
         self.level_fn: Callable[[], int] = lambda: logging.DEBUG  # the controller swaps in the per-TV switch
         self._kick = None
@@ -70,6 +72,7 @@ class CompanionProtocol(CompanionServerAuth, asyncio.Protocol):
     # --- transport ---------------------------------------------------------
     def connection_made(self, transport) -> None:
         self.transport = transport
+        self.alive = True
         peer = transport.get_extra_info("peername")
         self.peer = peer[0] if peer else "?"
         self.seen: list[str] = []
@@ -89,6 +92,7 @@ class CompanionProtocol(CompanionServerAuth, asyncio.Protocol):
             self.transport.close()
 
     def connection_lost(self, exc) -> None:
+        self.alive = False
         if self._kick is not None:
             self._kick.cancel()
         self._log("[%s] disconnected (%s); handshake: %s", getattr(self, "peer", "?"),
@@ -186,6 +190,16 @@ class CompanionProtocol(CompanionServerAuth, asyncio.Protocol):
                 self.event(n, xid, {"state": self.AWAKE})
             elif n == "NowPlayingInfo":
                 self.event(n, xid)
+
+    def notify_power(self, on: bool) -> None:
+        """The player turned on or off: push the TV's real power state to this client."""
+        state = self.AWAKE if on else self.ASLEEP
+        for name in ("SystemStatus", "TVSystemStatus"):
+            self.event(name, None, {"state": state})  # events carry no _x
+
+    def notify_media_control(self) -> None:
+        """Volume or mute changed on the TV: refresh the phone's volume HUD."""
+        self.event("MediaControlStatus", None, {"MediaControlFlags": self.MEDIA_FLAGS})
 
     def handle_message(self, msg) -> None:
         if not isinstance(msg, dict):

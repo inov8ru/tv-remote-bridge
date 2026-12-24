@@ -5,10 +5,15 @@ pyatv's own Companion client plays the part of an iPhone. No Home Assistant is n
 
 import asyncio
 import hashlib
+import importlib
 import random
 import string
+import sys
 import time
+import types
 import uuid
+from pathlib import Path
+from types import SimpleNamespace
 
 import opack_flex
 import protocol
@@ -16,6 +21,14 @@ import pyatv
 from pyatv.conf import AppleTV, ManualService
 from pyatv.const import Protocol
 from pyatv.support import opack
+
+# controller.py is loaded the same way test_controller.py loads it: as a package
+# module, with the Home Assistant stubs from conftest.py in place.
+_PKG = types.ModuleType("fat_under_test")
+_PKG.__path__ = [str(Path(__file__).parent.parent / "custom_components" / "fake_apple_tv")]
+sys.modules["fat_under_test"] = _PKG
+controller = importlib.import_module("fat_under_test.controller")
+const = importlib.import_module("fat_under_test.const")
 
 
 def _identity(label: str):
@@ -195,3 +208,131 @@ def test_opack_decoder_understands_pyatv_style_back_references():
         msg = {"_i": "x", "_c": _random_message(rng), "_x": rng.randint(0, 9)}
         raw = opack.pack(msg)  # uses back-references
         assert opack_flex.unpack_with(raw, "containers+dedupe")[0] == msg
+
+
+# --- pushing the TV's real state to the phones ---------------------------
+#
+# controller.RemoteController._on_state_event turns a media_player state change
+# into SystemStatus/TVSystemStatus/MediaControlStatus events for every connected
+# client and drops the closed ones from its list of live connections.
+
+
+class _RecordingTransport:
+    def __init__(self, sink: list) -> None:
+        self.sink = sink
+
+    def get_extra_info(self, _):
+        return ("127.0.0.1", 1)
+
+    def write(self, data) -> None:
+        self.sink.append(data)
+
+
+def _recording_client(label: str, sink: list) -> protocol.CompanionProtocol:
+    """A full protocol object whose transport collects the written frames."""
+    seed, uid = _identity(label)
+    client = protocol.CompanionProtocol(label, "1234", uid, seed, lambda n: None)
+    client.connection_made(_RecordingTransport(sink))
+    return client
+
+
+def _events(sink: list) -> list[dict]:
+    """Decode the event frames (E_OPACK, _t=1) a client wrote."""
+    found = []
+    for chunk in sink:
+        if chunk[0] != protocol.FrameType.E_OPACK.value:
+            continue
+        msg, _ = opack_flex.decode(chunk[4:])
+        if msg.get("_t") == 1:
+            found.append(msg)
+    return found
+
+
+def _controller(clients: list) -> "controller.RemoteController":
+    """A RemoteController with fake hass/entry holding the given live clients."""
+    entry = SimpleNamespace(data={const.CONF_ENTITY: "media_player.tv"}, options={},
+                            title="Living room", entry_id="abc12345")
+    ctrl_obj = controller.RemoteController(None, entry)
+    for client in clients:
+        ctrl_obj.clients.add(client)
+    return ctrl_obj
+
+
+def _state(state: str, **attributes) -> SimpleNamespace:
+    return SimpleNamespace(state=state, attributes=attributes)
+
+
+def _state_event(old, new) -> SimpleNamespace:
+    return SimpleNamespace(data={"old_state": old, "new_state": new})
+
+
+def test_power_change_pushes_status_events_to_every_connected_client():
+    sink_a, sink_b = [], []
+    a = _recording_client("push-a", sink_a)  # strong refs: the WeakSet alone does not keep clients alive
+    b = _recording_client("push-b", sink_b)
+    ctrl = _controller([a, b])
+
+    ctrl._on_state_event(_state_event(_state("off"), _state("on")))
+
+    for sink in (sink_a, sink_b):
+        events = _events(sink)
+        assert [e["_i"] for e in events] == ["SystemStatus", "TVSystemStatus"]
+        assert all(e["_c"] == {"state": protocol.CompanionProtocol.AWAKE} for e in events)
+        assert all("_x" not in e for e in events)  # events carry no _x
+
+
+def test_turning_off_pushes_the_asleep_state():
+    sink = []
+    client = _recording_client("push-off", sink)  # strong ref: see test above
+    ctrl = _controller([client])
+
+    ctrl._on_state_event(_state_event(_state("on"), _state("off")))
+
+    events = _events(sink)
+    assert [e["_i"] for e in events] == ["SystemStatus", "TVSystemStatus"]
+    assert all(e["_c"] == {"state": protocol.CompanionProtocol.ASLEEP} for e in events)
+
+
+def test_volume_and_mute_changes_push_media_control_status():
+    sink = []
+    client = _recording_client("push-vol", sink)  # strong ref: see test above
+    ctrl = _controller([client])
+    old = _state("on", volume_level=0.2, is_volume_muted=False)
+
+    ctrl._on_state_event(_state_event(old, _state("on", volume_level=0.7, is_volume_muted=False)))
+    ctrl._on_state_event(_state_event(_state("on", volume_level=0.7, is_volume_muted=False),
+                                      _state("on", volume_level=0.7, is_volume_muted=True)))
+
+    events = _events(sink)
+    assert [e["_i"] for e in events] == ["MediaControlStatus", "MediaControlStatus"]
+    assert all(e["_c"] == {"MediaControlFlags": protocol.CompanionProtocol.MEDIA_FLAGS} for e in events)
+    assert all("_x" not in e for e in events)
+
+
+def test_changes_that_do_not_affect_the_phone_push_nothing():
+    sink = []
+    client = _recording_client("push-none", sink)  # strong ref: see test above
+    ctrl = _controller([client])
+    same = _state("on", volume_level=0.4, is_volume_muted=False)
+
+    ctrl._on_state_event(_state_event(same, _state("on", volume_level=0.4, is_volume_muted=False, source="HDMI")))
+    ctrl._on_state_event(_state_event(same, same))
+
+    assert _events(sink) == []
+
+
+def test_disconnected_client_is_dropped_and_receives_nothing():
+    sink_a, sink_b = [], []
+    a = _recording_client("push-drop-a", sink_a)
+    b = _recording_client("push-drop-b", sink_b)
+    ctrl = _controller([a, b])
+    a.connection_lost(None)  # the phone closed its connection
+    old = _state("on", volume_level=0.1)
+    new = _state("on", volume_level=0.9)
+
+    ctrl._on_state_event(_state_event(old, new))
+
+    assert _events(sink_a) == []
+    assert [e["_i"] for e in _events(sink_b)] == ["MediaControlStatus"]
+    assert a not in ctrl.clients
+    assert b in ctrl.clients

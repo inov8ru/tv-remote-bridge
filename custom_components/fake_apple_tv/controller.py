@@ -9,6 +9,7 @@ import re
 import socket
 import uuid
 import weakref
+from collections.abc import Callable
 
 from homeassistant.components import network, zeroconf
 from homeassistant.config_entries import ConfigEntry
@@ -41,6 +42,11 @@ from .const import (
 )
 from .backend import async_send_key, platform_of
 from .protocol import AirPlayStub, CompanionProtocol, MrpProbe
+
+try:
+    from homeassistant.helpers.event import async_track_state_change_event
+except ImportError:  # standalone testing: conftest.py stubs Home Assistant without helpers.event
+    async_track_state_change_event = None
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,9 +82,10 @@ class RemoteController:
         self.entity_id: str = entry.data[CONF_ENTITY]
         self._servers: list[asyncio.Server] = []
         self._infos: list[AsyncServiceInfo] = []
+        self._unsub_state = None  # cancels the entity state subscription from async_start
         self._lock = asyncio.Lock()
         self._zc = None
-        self.clients: weakref.WeakSet[CompanionProtocol] = weakref.WeakSet()  # for diagnostics
+        self.clients: weakref.WeakSet[CompanionProtocol] = weakref.WeakSet()  # live phone connections
 
     # --- lifecycle ---------------------------------------------------------
     async def async_start(self) -> None:
@@ -136,6 +143,8 @@ class RemoteController:
         except Exception as err:  # noqa: BLE001
             await self.async_stop()
             raise ConfigEntryNotReady(f"cannot advertise '{name}': {err}") from err
+        if async_track_state_change_event is not None:
+            self._unsub_state = async_track_state_change_event(self.hass, self.entity_id, self._on_state_event)
         _LOGGER.info("'%s' advertised on %s:%d for %s", name, ip, port(companion), self.entity_id)
 
     def _new_client(self, name: str, uid: str, seed: bytes) -> CompanionProtocol:
@@ -146,6 +155,9 @@ class RemoteController:
         return client
 
     async def async_stop(self) -> None:
+        if self._unsub_state is not None:
+            self._unsub_state()
+            self._unsub_state = None
         if self._zc is not None:
             for info in self._infos:
                 try:
@@ -168,6 +180,32 @@ class RemoteController:
     def log_level(self) -> int:
         """INFO when this TV's Verbose logging switch is on, else DEBUG. Read at each line, so it applies at once."""
         return logging.INFO if self.entry.options.get(CONF_VERBOSE, False) else logging.DEBUG
+
+    # --- pushing the TV's real state ---------------------------------------
+    def _push_live(self, notify: Callable[[CompanionProtocol], None]) -> None:
+        """Call notify on every connected client and drop the closed ones from the list."""
+        for client in list(self.clients):
+            if getattr(client, "alive", False):
+                notify(client)
+            else:
+                self.clients.discard(client)
+
+    def _on_state_event(self, event) -> None:
+        """The media_player changed: tell every connected phone what the TV is really doing."""
+        old, new = event.data.get("old_state"), event.data.get("new_state")
+        if new is None:  # entity removed, not a state change
+            return
+        old_attrs = old.attributes if old is not None else {}
+        was_on = old is not None and old.state not in OFF_STATES
+        is_on = new.state not in OFF_STATES
+        if is_on != was_on:
+            _LOGGER.log(self.log_level(), "%s: pushing power state to the phones (%s)",
+                        self.entry.title, "awake" if is_on else "asleep")
+            self._push_live(lambda client: client.notify_power(is_on))
+        if (new.attributes.get("volume_level") != old_attrs.get("volume_level")
+                or new.attributes.get("is_volume_muted") != old_attrs.get("is_volume_muted")):
+            _LOGGER.log(self.log_level(), "%s: pushing media control status to the phones", self.entry.title)
+            self._push_live(lambda client: client.notify_media_control())
 
     # --- button handling ---------------------------------------------------
     def on_button(self, name: str) -> None:
