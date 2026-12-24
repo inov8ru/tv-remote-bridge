@@ -6,6 +6,12 @@
 
 [![Pollen Code](https://pollencode.com/badge/tv-remote-bridge.svg)](https://pollencode.com/t/tv-remote-bridge)
 
+[![Validate with hassfest](https://github.com/lasharor/tv-remote-bridge/actions/workflows/hassfest.yml/badge.svg)](https://github.com/lasharor/tv-remote-bridge/actions/workflows/hassfest.yml)
+
+[![HACS validation](https://github.com/lasharor/tv-remote-bridge/actions/workflows/hacs.yml/badge.svg)](https://github.com/lasharor/tv-remote-bridge/actions/workflows/hacs.yml)
+
+[![Tests](https://github.com/lasharor/tv-remote-bridge/actions/workflows/tests.yml/badge.svg)](https://github.com/lasharor/tv-remote-bridge/actions/workflows/tests.yml)
+
 [![Open your Home Assistant instance and show this repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=lasharor&repository=tv-remote-bridge&category=integration)
 
 Control **any TV in Home Assistant** with the remote that is already on your **iPhone, iPad and Apple Watch**.
