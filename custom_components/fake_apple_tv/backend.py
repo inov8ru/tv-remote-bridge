@@ -66,6 +66,35 @@ BACKENDS: dict[str, Backend] = {
          "BACK": "back", "HOME": "home", "INFO": "info"},
         via_remote=True, as_list=True,
     ),
+    # philips_js: remote.send_command принимает имена из протокола Philips InputKey
+    # (см. документацию интеграции: CursorUp/CursorDown/CursorLeft/CursorRight/
+    # Confirm/Back/Home/Info).
+    "philips_js": Backend(
+        "Philips TV", "remote", "send_command",
+        {"UP": "CursorUp", "DOWN": "CursorDown", "LEFT": "CursorLeft",
+         "RIGHT": "CursorRight", "SELECT": "Confirm", "BACK": "Back",
+         "HOME": "Home", "INFO": "Info"},
+        via_remote=True, as_list=True,
+    ),
+    # vizio: remote.send_command регистронезависим; принимает нативные имена
+    # (up/down/left/right/ok/back/info/menu) и smartcast как пультовую Home
+    # (открывает SmartCast Home screen).
+    "vizio": Backend(
+        "VIZIO SmartCast", "remote", "send_command",
+        {"UP": "up", "DOWN": "down", "LEFT": "left", "RIGHT": "right", "SELECT": "ok",
+         "BACK": "back", "HOME": "smartcast", "MENU": "menu", "INFO": "info"},
+        via_remote=True, as_list=True,
+    ),
+    # lg_netcast: remote.send_command принимает имена атрибутов LG_COMMAND
+    # (pylgnetcast): UP/DOWN/LEFT/RIGHT/OK/HOME_MENU/BACK/QUICK_MENU/
+    # PROGRAM_INFORMATION.
+    "lg_netcast": Backend(
+        "LG Netcast", "remote", "send_command",
+        {"UP": "UP", "DOWN": "DOWN", "LEFT": "LEFT", "RIGHT": "RIGHT", "SELECT": "OK",
+         "BACK": "BACK", "HOME": "HOME_MENU", "MENU": "QUICK_MENU",
+         "INFO": "PROGRAM_INFORMATION"},
+        via_remote=True, as_list=True,
+    ),
 }
 
 

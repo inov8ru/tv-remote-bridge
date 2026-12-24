@@ -110,6 +110,9 @@ The integration chooses the navigation method from the media player's integratio
 | Samsung (Tizen) | `samsungtv` | `remote.send_command` (`KEY_*`) | Untested |
 | Sony Bravia | `bravia` | `remote.send_command` | Untested |
 | Roku | `roku` | `remote.send_command` | Untested |
+| Philips | [philips_js](https://www.home-assistant.io/integrations/philips_js/) | `remote.send_command` (`CursorUp`/`Confirm`/…) | Untested |
+| VIZIO | [vizio](https://www.home-assistant.io/integrations/vizio/) | `remote.send_command` (`up`/`ok`/`smartcast`…) | Untested |
+| LG Netcast | [lg_netcast](https://www.home-assistant.io/integrations/lg_netcast/) | `remote.send_command` (`UP`/`OK`/`HOME_MENU`…) | Untested |
 | Anything else | any `media_player` | not available | Volume, mute, power, play/pause, inputs and wake still work |
 
 "Untested" means the key names come from each integration's documentation and have not been tried on real hardware. If one misbehaves, the Home Assistant log names the exact key that failed. Pull requests that fix or add a brand are welcome.
